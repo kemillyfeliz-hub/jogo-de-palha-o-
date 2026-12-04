@@ -1,217 +1,400 @@
-/*
- * MODELO DE JOGO — Jogos VR
- * -------------------------
- * Este arquivo é seu. Troque a lógica, o placar e as regras.
- * O que NÃO deve mudar é o contrato com o portal, explicado abaixo.
- */
-(function () {
-  "use strict";
+// Configurações gerais do jogo
+const TOTAL_RODADAS = 10;
+const VIDAS_INICIAIS = 3;
+const TOTAL_COLUNAS = 3;
 
-  // 1. Configuração: mude à vontade.
-  var CONFIG = {
-    rounds: 10,
-    title: "Clique no Alvo",
-  };
+// Estado atual da partida
+let rodadaAtual = 1;
+let pontos = 0;
+let vidas = VIDAS_INICIAIS;
+let jogoAtivo = false;
+let tempoInicioPartida = 0;
 
-  var state = {
-    score: 0,
-    round: 0,
-    startedAt: null,
-    finished: false,
-    timerId: null,
-  };
+// Estado das colunas (torres) da rodada atual
+let alvosColunas = [10, 12, 15];
+let somasColunas = [0, 0, 0];
+let colunasConcluidas = [false, false, false];
 
-  var els = {
-    board: document.getElementById("board"),
-    score: document.getElementById("score"),
-    total: document.getElementById("total"),
-    timer: document.getElementById("timer"),
-    hint: document.getElementById("start-hint"),
-    restart: document.getElementById("restart"),
-    result: document.getElementById("result"),
-    resultText: document.getElementById("result-text"),
-    playAgain: document.getElementById("play-again"),
-  };
+// Estado do bloco que desliza no trilho superior
+let valorBlocoAtual = 2;
+let posicaoX = 0; // porcentagem de 0 a 100
+let direcaoX = 1; // 1 = direita, -1 = esquerda
+let velocidadeBloco = 0.45;
+let idAnimacao = null;
 
-  // 2. Avisa o portal que o jogo carregou.
+// Preferência de movimento reduzido do sistema
+const prefereMenosAnimacao = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+// Referências dos elementos da tela
+const elRodada = document.getElementById("texto-rodada");
+const elPontos = document.getElementById("texto-pontos");
+const elVidas = document.getElementById("texto-vidas");
+const elFeedback = document.getElementById("caixa-feedback");
+const elBlocoMovel = document.getElementById("bloco-movel");
+const elValorBlocoMovel = document.getElementById("valor-bloco-movel");
+const elTrilho = document.getElementById("trilho-superior");
+
+const telaInicial = document.getElementById("tela-inicial");
+const telaFinal = document.getElementById("tela-final");
+const btnIniciar = document.getElementById("btn-iniciar");
+const btnReiniciar = document.getElementById("btn-reiniciar");
+const btnTema = document.getElementById("btn-tema");
+const btnSoltarPrincipal = document.getElementById("btn-soltar-principal");
+const botoesSoltarColuna = document.querySelectorAll(".btn-soltar");
+const wrappersColuna = document.querySelectorAll(".coluna-wrapper");
+
+// ==========================================================
+// INTEGRAÇÃO COM O PORTAL (CONTRATO VRGAME)
+// ==========================================================
+
+// Avisa o portal que o jogo carregou e calcula a altura inicial
+window.addEventListener("load", () => {
   window.parent.postMessage({ type: "vrgame:ready" }, "*");
+  enviarAlturaParaPortal();
+});
 
-  function formatTime(ms) {
-    return (ms / 1000).toFixed(1).replace(".", ",") + "s";
+// Envia a altura atual do documento sempre que a janela mudar de tamanho
+function enviarAlturaParaPortal() {
+  const altura = document.documentElement.scrollHeight;
+  window.parent.postMessage({ type: "vrgame:resize", height: altura }, "*");
+}
+
+window.addEventListener("resize", enviarAlturaParaPortal);
+
+// Escuta mensagens enviadas pelo portal (tema e tela cheia)
+window.addEventListener("message", (evento) => {
+  const dados = evento.data;
+  if (!dados || typeof dados !== "object") return;
+
+  if (dados.type === "vrgame:theme") {
+    const temaRecebido = dados.theme === "dark" ? "dark" : "light";
+    aplicarTema(temaRecebido);
   }
 
-  function startTimer() {
-    if (state.startedAt) return;
-    state.startedAt = Date.now();
-    state.timerId = window.setInterval(function () {
-      els.timer.textContent = formatTime(Date.now() - state.startedAt);
-    }, 100);
+  if (dados.type === "vrgame:fullscreen") {
+    enviarAlturaParaPortal();
+  }
+});
+
+// Alterna entre tema claro (azul bebê) e tema escuro
+function aplicarTema(tema) {
+  if (tema === "dark") {
+    document.documentElement.setAttribute("data-theme", "dark");
+  } else {
+    document.documentElement.removeAttribute("data-theme");
+  }
+}
+
+btnTema.addEventListener("click", () => {
+  const estaEscuro = document.documentElement.getAttribute("data-theme") === "dark";
+  aplicarTema(estaEscuro ? "light" : "dark");
+});
+
+// ==========================================================
+// LÓGICA PRINCIPAL DO JOGO
+// ==========================================================
+
+function iniciarPartida() {
+  rodadaAtual = 1;
+  pontos = 0;
+  vidas = VIDAS_INICIAIS;
+  jogoAtivo = true;
+  tempoInicioPartida = Date.now();
+
+  telaInicial.classList.add("oculto");
+  telaFinal.classList.add("oculto");
+
+  prepararRodada(rodadaAtual);
+  iniciarMovimentoBloco();
+  enviarAlturaParaPortal();
+}
+
+// Gera os alvos de acordo com a rodada (dificuldade progressiva)
+function prepararRodada(numeroRodada) {
+  somasColunas = [0, 0, 0];
+  colunasConcluidas = [false, false, false];
+
+  // Aumenta o tamanho dos números alvo conforme a rodada avança
+  const baseMinima = 6 + numeroRodada * 2;
+  const variacao = 5 + numeroRodada;
+
+  for (let i = 0; i < TOTAL_COLUNAS; i++) {
+    const alvoGerado = baseMinima + Math.floor(Math.random() * variacao);
+    alvosColunas[i] = alvoGerado;
+
+    document.getElementById(`alvo-${i}`).textContent = alvoGerado;
+    document.getElementById(`soma-${i}`).textContent = "0";
+    document.getElementById(`torre-${i}`).innerHTML = "";
+
+    const wrapper = wrappersColuna[i];
+    wrapper.classList.remove("concluida", "ativa");
+
+    const botao = document.querySelector(`.btn-soltar[data-coluna="${i}"]`);
+    botao.disabled = false;
   }
 
-  function stopTimer() {
-    if (state.timerId) {
-      window.clearInterval(state.timerId);
-      state.timerId = null;
+  // Aumenta levemente a velocidade do bloco a cada rodada
+  velocidadeBloco = prefereMenosAnimacao ? 0.25 : 0.4 + numeroRodada * 0.045;
+
+  sortearProximoBloco();
+  atualizarPainelStatus();
+  mostrarFeedback(
+    `Rodada ${numeroRodada}: some os blocos até fechar os 3 alvos!`,
+    "neutro"
+  );
+}
+
+// Escolhe um número inteligente que ajude o jogador a fechar pelo menos uma coluna
+function sortearProximoBloco() {
+  const faltantes = [];
+
+  for (let i = 0; i < TOTAL_COLUNAS; i++) {
+    if (!colunasConcluidas[i]) {
+      const falta = alvosColunas[i] - somasColunas[i];
+      if (falta > 0) {
+        faltantes.push(falta);
+      }
     }
   }
 
-  function spawnTarget() {
-    var old = els.board.querySelector(".target");
-    if (old) old.remove();
+  if (faltantes.length === 0) return;
 
-    var size = 64;
-    var maxX = Math.max(0, els.board.clientWidth - size - 8);
-    var maxY = Math.max(0, els.board.clientHeight - size - 8);
+  // Escolhe uma coluna aberta e gera um número que cabe nela
+  const faltaEscolhida = faltantes[Math.floor(Math.random() * faltantes.length)];
 
-    var button = document.createElement("button");
-    button.type = "button";
-    button.className = "target";
-    button.setAttribute("aria-label", "Alvo " + (state.round + 1));
-    button.style.left = 4 + Math.random() * maxX + "px";
-    button.style.top = 4 + Math.random() * maxY + "px";
-    button.addEventListener("click", hitTarget);
-    els.board.appendChild(button);
-    button.focus();
+  if (faltaEscolhida <= 5) {
+    valorBlocoAtual = faltaEscolhida;
+  } else {
+    // Gera um número entre 1 e metade do que falta (ou até 9)
+    const maximo = Math.min(9, Math.max(2, Math.floor(faltaEscolhida * 0.65)));
+    valorBlocoAtual = 1 + Math.floor(Math.random() * maximo);
   }
 
-  function hitTarget() {
-    if (state.finished) return;
-    startTimer();
+  elValorBlocoMovel.textContent = `+${valorBlocoAtual}`;
+}
 
-    state.score += 1;
-    state.round += 1;
-    els.score.textContent = String(state.score);
+// Loop de movimento horizontal do bloco no topo
+function iniciarMovimentoBloco() {
+  if (idAnimacao) cancelAnimationFrame(idAnimacao);
 
-    if (state.round >= CONFIG.rounds) {
-      finish();
+  function atualizarQuadro() {
+    if (!jogoAtivo) return;
+
+    const larguraTrilho = elTrilho.clientWidth;
+    const larguraBloco = elBlocoMovel.offsetWidth;
+    const limiteMaximoPx = Math.max(10, larguraTrilho - larguraBloco);
+
+    posicaoX += direcaoX * velocidadeBloco;
+
+    if (posicaoX >= 100) {
+      posicaoX = 100;
+      direcaoX = -1;
+    } else if (posicaoX <= 0) {
+      posicaoX = 0;
+      direcaoX = 1;
+    }
+
+    const posPx = (posicaoX / 100) * limiteMaximoPx;
+    elBlocoMovel.style.transform = `translateX(${posPx}px)`;
+
+    destacarColunaAbaixoDoBloco();
+    idAnimacao = requestAnimationFrame(atualizarQuadro);
+  }
+
+  idAnimacao = requestAnimationFrame(atualizarQuadro);
+}
+
+// Descobre qual coluna (0, 1 ou 2) está exatamente abaixo do bloco no topo
+function obterColunaAtualDoBloco() {
+  if (posicaoX < 33.3) return 0;
+  if (posicaoX < 66.6) return 1;
+  return 2;
+}
+
+function destacarColunaAbaixoDoBloco() {
+  const indice = obterColunaAtualDoBloco();
+  wrappersColuna.forEach((col, i) => {
+    if (i === indice && !colunasConcluidas[i]) {
+      col.classList.add("ativa");
+    } else {
+      col.classList.remove("ativa");
+    }
+  });
+}
+
+// Solta o bloco na coluna escolhida (seja pelo botão principal ou clicando na coluna)
+function soltarBlocoNaColuna(indiceColuna) {
+  if (!jogoAtivo) return;
+
+  if (colunasConcluidas[indiceColuna]) {
+    mostrarFeedback(
+      `A coluna ${indiceColuna + 1} já atingiu o alvo! Escolha outra coluna.`,
+      "neutro"
+    );
+    return;
+  }
+
+  const somaAnterior = somasColunas[indiceColuna];
+  const alvo = alvosColunas[indiceColuna];
+  const novaSoma = somaAnterior + valorBlocoAtual;
+
+  // Caso 1: A soma ultrapassou o alvo (Erro!)
+  if (novaSoma > alvo) {
+    vidas -= 1;
+    atualizarPainelStatus();
+
+    mostrarFeedback(
+      `Passou do alvo! ${somaAnterior} + ${valorBlocoAtual} = ${novaSoma}, que é maior que ${alvo}. A torre reiniciou!`,
+      "erro"
+    );
+
+    // Reinicia apenas a torre que estourou
+    somasColunas[indiceColuna] = 0;
+    document.getElementById(`soma-${indiceColuna}`).textContent = "0";
+    document.getElementById(`torre-${indiceColuna}`).innerHTML = "";
+
+    if (vidas <= 0) {
+      encerrarPartida(false);
       return;
     }
 
-    spawnTarget();
+    sortearProximoBloco();
+    return;
   }
 
-  function finish() {
-    state.finished = true;
-    stopTimer();
-    var timeMs = state.startedAt ? Date.now() - state.startedAt : 0;
+  // Caso 2: Soma válida — empilha o novo bloco azul brilhante na torre
+  somasColunas[indiceColuna] = novaSoma;
+  document.getElementById(`soma-${indiceColuna}`).textContent = novaSoma;
 
-    els.result.hidden = false;
-    els.resultText.textContent =
-      "Você acertou " +
-      state.score +
-      " de " +
-      CONFIG.rounds +
-      " alvos em " +
-      formatTime(timeMs) +
-      ".";
+  const torre = document.getElementById(`torre-${indiceColuna}`);
+  const novoBloco = document.createElement("div");
+  novoBloco.className = "bloco-empilhado";
+  novoBloco.textContent = `+${valorBlocoAtual}`;
+  torre.appendChild(novoBloco);
 
-    // 3. Avisa o portal que a partida terminou e envia o resultado.
-    window.parent.postMessage(
-      {
-        type: "vrgame:finish",
-        score: state.score,
-        maxScore: CONFIG.rounds,
-        timeMs: timeMs,
-        detail: { mode: "template" },
-      },
-      "*"
+  // Verifica se atingiu o alvo exato daquela coluna
+  if (novaSoma === alvo) {
+    colunasConcluidas[indiceColuna] = true;
+    wrappersColuna[indiceColuna].classList.add("concluida");
+    wrappersColuna[indiceColuna].classList.remove("ativa");
+    document.querySelector(`.btn-soltar[data-coluna="${indiceColuna}"]`).disabled = true;
+
+    const pontosGanhos = 100 + rodadaAtual * 10;
+    pontos += pontosGanhos;
+    atualizarPainelStatus();
+
+    mostrarFeedback(
+      `Exato! ${somaAnterior} + ${valorBlocoAtual} = ${alvo}. Você ganhou +${pontosGanhos} pontos!`,
+      "sucesso"
+    );
+  } else {
+    const falta = alvo - novaSoma;
+    pontos += 10;
+    atualizarPainelStatus();
+
+    mostrarFeedback(
+      `Boa soma: ${somaAnterior} + ${valorBlocoAtual} = ${novaSoma}. Agora faltam ${falta} para ${alvo}!`,
+      "neutro"
     );
   }
 
-  function reset() {
-    stopTimer();
-    state.score = 0;
-    state.round = 0;
-    state.startedAt = null;
-    state.finished = false;
-    els.score.textContent = "0";
-    els.timer.textContent = "0,0s";
-    els.result.hidden = true;
-    els.hint.hidden = false;
-    els.total.textContent = String(CONFIG.rounds);
-
-    var old = els.board.querySelector(".target");
-    if (old) old.remove();
+  // Verifica se todas as 3 colunas da rodada foram concluídas
+  const todasConcluidas = colunasConcluidas.every((status) => status === true);
+  if (todasConcluidas) {
+    if (rodadaAtual >= TOTAL_RODADAS) {
+      encerrarPartida(true);
+    } else {
+      rodadaAtual += 1;
+      setTimeout(() => {
+        if (jogoAtivo) prepararRodada(rodadaAtual);
+      }, 900);
+    }
+  } else {
+    sortearProximoBloco();
   }
+}
 
-  // 4. O portal avisa se o tema é claro ou escuro.
-  function applyTheme(theme) {
-    if (theme === "dark" || theme === "light") {
-      document.documentElement.dataset.theme = theme;
-    }
-  }
+function atualizarPainelStatus() {
+  elRodada.textContent = `${rodadaAtual} / ${TOTAL_RODADAS}`;
+  elPontos.textContent = pontos;
 
-  // Na nova aba não existe portal: ?theme= > localStorage > preferência do sistema.
-  function preferredTheme() {
-    try {
-      var fromQuery = new URLSearchParams(window.location.search).get("theme");
-      if (fromQuery === "dark" || fromQuery === "light") return fromQuery;
-    } catch (error) {
-      // URLSearchParams indisponível: segue para a próxima opção
-    }
+  const coracoes = "❤️".repeat(Math.max(0, vidas)) + "🤍".repeat(Math.max(0, VIDAS_INICIAIS - vidas));
+  elVidas.textContent = coracoes;
+  elVidas.setAttribute("aria-label", `${vidas} vidas restantes`);
+}
 
-    try {
-      var saved = window.localStorage.getItem("theme");
-      if (saved === "dark" || saved === "light") return saved;
-    } catch (error) {
-      // armazenamento bloqueado: usa a preferência do sistema
-    }
+function mostrarFeedback(texto, tipo) {
+  elFeedback.textContent = texto;
+  elFeedback.className = `feedback ${tipo}`;
+}
 
-    return window.matchMedia("(prefers-color-scheme: dark)").matches
-      ? "dark"
-      : "light";
-  }
+function encerrarPartida(venceu) {
+  jogoAtivo = false;
+  if (idAnimacao) cancelAnimationFrame(idAnimacao);
 
-  var lastHeight = 0;
+  const tempoTotalMs = Date.now() - tempoInicioPartida;
+  const maximoPontos = 1500;
 
-  function reportHeight() {
-    var height = Math.ceil(document.body.getBoundingClientRect().height);
-    if (Math.abs(height - lastHeight) < 4) return;
-    lastHeight = height;
-    window.parent.postMessage({ type: "vrgame:resize", height: height }, "*");
-  }
+  document.getElementById("titulo-final").textContent = venceu
+    ? "🎉 Parabéns! Você zerou!"
+    : "Fim de Jogo!";
 
-  window.addEventListener("message", function (event) {
-    if (!event.data) return;
+  document.getElementById("mensagem-final").textContent = venceu
+    ? "Você completou todas as 10 rodadas e dominou as somas!"
+    : "Suas vidas acabaram, mas cada soma treina seu raciocínio. Tente novamente!";
 
-    if (event.data.type === "vrgame:theme") {
-      applyTheme(event.data.theme);
-    }
+  document.getElementById("pontos-finais").textContent = pontos;
+  document.getElementById("rodadas-finais").textContent = `${venceu ? TOTAL_RODADAS : rodadaAtual - 1} / ${TOTAL_RODADAS}`;
 
-    if (event.data.type === "vrgame:fullscreen") {
-      document.documentElement.classList.toggle(
-        "is-fullscreen",
-        Boolean(event.data.fullscreen)
-      );
-    }
+  telaFinal.classList.remove("oculto");
+  enviarAlturaParaPortal();
+
+  // Envia o resultado final para o portal da escola
+  window.parent.postMessage(
+    {
+      type: "vrgame:finish",
+      score: pontos,
+      maxScore: maximoPontos,
+      timeMs: tempoTotalMs,
+      detail: { jogo: "desafio-dos-blocos" }
+    },
+    "*"
+  );
+}
+
+// ==========================================================
+// EVENTOS DE CLIQUE E TECLADO (CELULAR E COMPUTADOR)
+// ==========================================================
+
+btnIniciar.addEventListener("click", iniciarPartida);
+btnReiniciar.addEventListener("click", iniciarPartida);
+
+// Botão grande solta na coluna onde o bloco está passando agora
+btnSoltarPrincipal.addEventListener("click", () => {
+  const colunaAtual = obterColunaAtualDoBloco();
+  soltarBlocoNaColuna(colunaAtual);
+});
+
+// Clicar direto no botão da coluna solta nela imediatamente
+botoesSoltarColuna.forEach((botao) => {
+  botao.addEventListener("click", () => {
+    const col = Number(botao.getAttribute("data-coluna"));
+    soltarBlocoNaColuna(col);
   });
+});
 
-  els.board.addEventListener("pointerdown", function () {
-    if (state.round === 0 && !state.finished) {
-      els.hint.hidden = true;
-      spawnTarget();
-    }
-  });
+// Suporte a teclado no computador (Espaço/Enter solta no lugar atual, 1/2/3 escolhe a coluna)
+window.addEventListener("keydown", (evento) => {
+  if (!jogoAtivo) return;
 
-  els.restart.addEventListener("click", reset);
-  els.playAgain.addEventListener("click", reset);
-
-  applyTheme(preferredTheme());
-
-  if (window.self === window.top) {
-    document.documentElement.classList.add("is-standalone");
+  if (evento.code === "Space" || evento.code === "Enter") {
+    evento.preventDefault();
+    soltarBlocoNaColuna(obterColunaAtualDoBloco());
+  } else if (evento.key === "1") {
+    soltarBlocoNaColuna(0);
+  } else if (evento.key === "2") {
+    soltarBlocoNaColuna(1);
+  } else if (evento.key === "3") {
+    soltarBlocoNaColuna(2);
   }
-
-  window.addEventListener("storage", function (event) {
-    if (event.key === "theme") applyTheme(event.newValue);
-  });
-
-  window.addEventListener("resize", reportHeight);
-  if ("ResizeObserver" in window) {
-    new ResizeObserver(reportHeight).observe(document.body);
-  }
-  window.requestAnimationFrame(reportHeight);
-
-  els.total.textContent = String(CONFIG.rounds);
-  document.getElementById("title").textContent = CONFIG.title;
-})();
+});
